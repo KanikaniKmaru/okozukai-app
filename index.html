@@ -82,10 +82,11 @@
       font-size: 12px;
       font-weight: 600;
       color: var(--text-sub);
-      padding: 4px 10px;
+      padding: 5px 10px;
       border-radius: 999px;
       background: var(--surface);
       border: 1px solid var(--border);
+      cursor: pointer;
     }
     .sync-badge.syncing { color: var(--accent); border-color: var(--accent); }
     .sync-badge.error { color: var(--danger); border-color: var(--danger); }
@@ -630,6 +631,51 @@
       cursor: pointer;
     }
 
+    /* Log Viewer in Settings */
+    .log-section {
+      margin-top: 22px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+    .log-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      gap: 8px;
+    }
+    .log-header-actions {
+      display: flex;
+      gap: 6px;
+    }
+    .log-box {
+      background: #0D0D11;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      max-height: 220px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+      word-break: break-word;
+    }
+    .log-entry {
+      padding: 4px 0;
+      border-bottom: 1px solid rgba(46, 46, 54, 0.5);
+    }
+    .log-entry:last-child { border-bottom: none; }
+    .log-time { color: #787886; margin-right: 6px; }
+    .log-entry.err .log-msg { color: #FF6961; }
+    .log-entry.ok .log-msg { color: #30D158; }
+    .log-entry.info .log-msg { color: #D1D1DC; }
+    .log-empty {
+      color: var(--text-sub);
+      text-align: center;
+      padding: 16px 0;
+      font-family: inherit;
+    }
+
     /* Setup Overlay */
     .setup-screen {
       position: fixed;
@@ -676,19 +722,23 @@
       left: 50%;
       transform: translateX(-50%) translateY(-16px);
       background: #24242C;
-      border: 1px solid var(--border);
+      border: 1.5px solid var(--border);
       color: #FFFFFF;
       padding: 11px 18px;
-      border-radius: 999px;
-      font-size: 14px;
+      border-radius: 16px;
+      font-size: 13.5px;
       font-weight: 700;
       opacity: 0;
       pointer-events: none;
       transition: all 0.2s;
       z-index: 300;
-      white-space: nowrap;
+      max-width: calc(100vw - 32px);
+      text-align: center;
+      white-space: normal;
+      word-break: break-word;
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
     }
+    .toast.error { border-color: var(--danger); }
     .toast.show {
       opacity: 1;
       transform: translateX(-50%) translateY(0);
@@ -700,7 +750,7 @@
     <header class="header">
       <div class="header-title">おこづかい帳</div>
       <div class="header-actions">
-        <span id="syncBadge" class="sync-badge">同期済</span>
+        <button id="syncBadge" type="button" class="sync-badge" title="タップして動作ログを確認">同期済</button>
         <button id="reloadBtn" class="icon-btn" title="再読込">↻</button>
         <button id="settingsBtn" class="icon-btn" title="設定">⚙</button>
       </div>
@@ -845,7 +895,7 @@
     </div>
   </div>
 
-  <!-- 設定モーダル -->
+  <!-- 設定モーダル（動作ログ付き） -->
   <div id="settingsModalBackdrop" class="modal-backdrop">
     <div class="modal-sheet">
       <h2 class="modal-title">接続設定</h2>
@@ -862,6 +912,18 @@
       <div class="modal-actions">
         <button id="logoutBtn" type="button" class="danger-btn">設定リセット</button>
         <button id="closeSettingsBtn" type="button" class="ghost-btn">閉じる</button>
+      </div>
+
+      <!-- 動作ログ -->
+      <div id="logSection" class="log-section">
+        <div class="log-header">
+          <span class="card-title">動作ログ（直近20件）</span>
+          <div class="log-header-actions">
+            <button id="copyLogsBtn" type="button" class="small-btn">コピー</button>
+            <button id="clearLogsBtn" type="button" class="small-btn">消去</button>
+          </div>
+        </div>
+        <div id="logBox" class="log-box"></div>
       </div>
     </div>
   </div>
@@ -892,10 +954,13 @@
     const STORAGE_KEY_CFG = 'okozukai_v2_config';
     const STORAGE_KEY_BUDGET = 'okozukai_v2_budget';
     const STORAGE_KEY_CACHE_PREFIX = 'okozukai_v2_cache_';
+    const STORAGE_KEY_LOGS = 'okozukai_v2_logs';
+    const MAX_LOGS = 20;
 
     const state = {
       config: loadConfig(),
       budget: Number(localStorage.getItem(STORAGE_KEY_BUDGET)) || 30000,
+      logs: loadLogs(),
       currentTab: 'input',
       selectedYM: getTodayYM(),
       filter: 'all',
@@ -917,6 +982,15 @@
     }
     function getTodayYM() {
       return getTodayStr().slice(0, 7);
+    }
+    function getNowLogTime() {
+      const d = new Date();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      const ss = String(d.getSeconds()).padStart(2, '0');
+      return `${m}/${day} ${hh}:${mm}:${ss}`;
     }
     function shiftYM(ym, diff) {
       const [y, m] = ym.split('-').map(Number);
@@ -958,19 +1032,70 @@
       localStorage.setItem(STORAGE_KEY_CACHE_PREFIX + ym, JSON.stringify(items));
     }
 
+    // ===== App Logs =====
+    function loadLogs() {
+      try {
+        const arr = JSON.parse(localStorage.getItem(STORAGE_KEY_LOGS) || '[]');
+        return Array.isArray(arr) ? arr : [];
+      } catch {
+        return [];
+      }
+    }
+    function addLog(level, msg) {
+      const entry = { time: getNowLogTime(), level, msg: String(msg || '') };
+      state.logs.unshift(entry);
+      if (state.logs.length > MAX_LOGS) state.logs.length = MAX_LOGS;
+      try {
+        localStorage.setItem(STORAGE_KEY_LOGS, JSON.stringify(state.logs));
+      } catch {}
+      if (document.getElementById('settingsModalBackdrop').classList.contains('open')) {
+        renderLogs();
+      }
+    }
+    function renderLogs() {
+      const box = document.getElementById('logBox');
+      if (!state.logs.length) {
+        box.innerHTML = '<div class="log-empty">ログはまだありません</div>';
+        return;
+      }
+      box.innerHTML = state.logs
+        .map(l => `<div class="log-entry ${l.level}"><span class="log-time">[${escapeHtml(l.time)}]</span><span class="log-msg">${escapeHtml(l.msg)}</span></div>`)
+        .join('');
+    }
+    function formatLogsForCopy() {
+      if (!state.logs.length) return 'ログなし';
+      return state.logs
+        .map(l => `[${l.time}] [${l.level.toUpperCase()}] ${l.msg}`)
+        .join('\n');
+    }
+
     let toastTimer = null;
-    function showToast(msg) {
+    function showToast(msg, isError = false) {
       const el = document.getElementById('toast');
       el.textContent = msg;
+      el.classList.toggle('error', isError);
       el.classList.add('show');
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+      toastTimer = setTimeout(() => el.classList.remove('show'), isError ? 4500 : 2400);
     }
 
     function setSyncStatus(mode, text) {
       const el = document.getElementById('syncBadge');
       el.className = 'sync-badge' + (mode ? ' ' + mode : '');
       el.textContent = text;
+    }
+
+    function openSettingsModal(scrollToLogs = false) {
+      document.getElementById('setGasUrl').value = state.config ? state.config.url : '';
+      document.getElementById('setPasscode').value = state.config ? state.config.passcode : '';
+      document.getElementById('settingsError').textContent = '';
+      renderLogs();
+      document.getElementById('settingsModalBackdrop').classList.add('open');
+      if (scrollToLogs) {
+        setTimeout(() => {
+          document.getElementById('logSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      }
     }
 
     function switchTab(tabName) {
@@ -1041,9 +1166,14 @@
           state.inputCategory = d.category;
           renderInputCategories();
         }
+        const modelInfo = d.modelUsed ? ` (${d.modelUsed})` : '';
+        addLog('ok', `OCR成功${modelInfo}: ${d.amount || 0}円 / ${d.category || '-'} / ${d.memo || '-'}`);
+        setSyncStatus('', '同期済');
         showToast('読み取ったよ！確認して「記録」を押してね');
       } catch (err) {
-        showToast('読込失敗: ' + err.message);
+        addLog('err', `OCR失敗: ${err.message}`);
+        setSyncStatus('error', '読込失敗');
+        showToast('読込失敗: ' + err.message, true);
       } finally {
         overlay.classList.remove('open');
       }
@@ -1098,8 +1228,9 @@
         setSyncStatus('', '同期済');
         renderAll();
       } catch (err) {
+        addLog('err', `読込失敗(${ym}): ${err.message}`);
         setSyncStatus('error', '同期失敗');
-        showToast('読込失敗: ' + err.message);
+        showToast('読込失敗: ' + err.message, true);
       }
     }
 
@@ -1282,7 +1413,7 @@
 
       const amount = Math.round(Number(amountEl.value));
       if (!amount || amount <= 0) {
-        showToast('金額を入力してね');
+        showToast('金額を入力してね', true);
         amountEl.focus();
         return;
       }
@@ -1314,14 +1445,16 @@
       setSyncStatus('syncing', '送信中…');
       try {
         await callGas('add', newItem);
+        addLog('ok', `記録: ${newItem.amount}円 / ${newItem.category}${newItem.isParent ? ' (立替)' : ''}`);
         setSyncStatus('', '同期済');
       } catch (err) {
         state.itemsByYM[ym] = (state.itemsByYM[ym] || []).filter(it => it.id !== newItem.id);
         saveCache(ym, state.itemsByYM[ym]);
         renderHistory();
         renderSummary();
+        addLog('err', `記録失敗: ${err.message}`);
         setSyncStatus('error', '送信失敗');
-        showToast('保存失敗: ' + err.message);
+        showToast('保存失敗: ' + err.message, true);
       }
     }
 
@@ -1352,7 +1485,7 @@
     async function handleSaveEdit() {
       const amount = Math.round(Number(document.getElementById('edAmount').value));
       if (!amount || amount <= 0) {
-        showToast('金額を入力してね');
+        showToast('金額を入力してね', true);
         return;
       }
       const updated = {
@@ -1368,12 +1501,14 @@
       setSyncStatus('syncing', '更新中…');
       try {
         await callGas('update', updated);
+        addLog('ok', `更新: ${updated.amount}円 / ${updated.category}`);
         showToast('更新したよ');
         await fetchMonth(state.selectedYM, true);
         setSyncStatus('', '同期済');
       } catch (err) {
+        addLog('err', `更新失敗: ${err.message}`);
         setSyncStatus('error', '更新失敗');
-        showToast('更新失敗: ' + err.message);
+        showToast('更新失敗: ' + err.message, true);
       }
     }
 
@@ -1388,11 +1523,13 @@
         saveCache(state.selectedYM, state.itemsByYM[state.selectedYM]);
         renderHistory();
         renderSummary();
+        addLog('info', `削除: id=${id}`);
         setSyncStatus('', '同期済');
         showToast('削除したよ');
       } catch (err) {
+        addLog('err', `削除失敗: ${err.message}`);
         setSyncStatus('error', '削除失敗');
-        showToast('削除失敗: ' + err.message);
+        showToast('削除失敗: ' + err.message, true);
       }
     }
 
@@ -1472,7 +1609,7 @@
         const val = prompt('今月の目標予算（円）を入力してね', String(state.budget));
         if (val === null) return;
         const num = Math.round(Number(val));
-        if (!num || num <= 0) return showToast('正しい金額を入力してね');
+        if (!num || num <= 0) return showToast('正しい金額を入力してね', true);
         state.budget = num;
         localStorage.setItem(STORAGE_KEY_BUDGET, String(num));
         renderSummary();
@@ -1488,16 +1625,26 @@
         copyText(detailText, '明細をコピーしたよ');
       });
 
-      // 再読込・設定
+      // 再読込・設定・動作ログ
       document.getElementById('reloadBtn').addEventListener('click', () => fetchMonth(state.selectedYM));
-      document.getElementById('settingsBtn').addEventListener('click', () => {
-        document.getElementById('setGasUrl').value = state.config ? state.config.url : '';
-        document.getElementById('setPasscode').value = state.config ? state.config.passcode : '';
-        document.getElementById('settingsError').textContent = '';
-        document.getElementById('settingsModalBackdrop').classList.add('open');
-      });
+      document.getElementById('syncBadge').addEventListener('click', () => openSettingsModal(true));
+      document.getElementById('settingsBtn').addEventListener('click', () => openSettingsModal(false));
       document.getElementById('closeSettingsBtn').addEventListener('click', () => {
         document.getElementById('settingsModalBackdrop').classList.remove('open');
+      });
+      document.getElementById('settingsModalBackdrop').addEventListener('click', e => {
+        if (e.target.id === 'settingsModalBackdrop') {
+          document.getElementById('settingsModalBackdrop').classList.remove('open');
+        }
+      });
+      document.getElementById('copyLogsBtn').addEventListener('click', () => {
+        copyText(formatLogsForCopy(), 'ログをコピーしたよ');
+      });
+      document.getElementById('clearLogsBtn').addEventListener('click', () => {
+        state.logs = [];
+        localStorage.removeItem(STORAGE_KEY_LOGS);
+        renderLogs();
+        showToast('ログを消去したよ');
       });
       document.getElementById('logoutBtn').addEventListener('click', () => {
         if (!confirm('接続設定をリセットする？')) return;
@@ -1512,12 +1659,14 @@
         const errEl = document.getElementById('settingsError');
         errEl.textContent = '接続確認中…';
         try {
-          await callGas('ping', {}, { url, passcode });
+          const res = await callGas('ping', {}, { url, passcode });
           saveConfig({ url, passcode });
+          addLog('ok', `接続確認OK (GAS v${res.version || '-'})`);
           document.getElementById('settingsModalBackdrop').classList.remove('open');
           showToast('接続OK！');
           fetchMonth(state.selectedYM);
         } catch (err) {
+          addLog('err', `接続確認失敗: ${err.message}`);
           errEl.textContent = '接続失敗: ' + err.message;
         }
       });
@@ -1533,12 +1682,14 @@
         }
         errEl.textContent = '接続確認中…';
         try {
-          await callGas('ping', {}, { url, passcode });
+          const res = await callGas('ping', {}, { url, passcode });
           saveConfig({ url, passcode });
+          addLog('ok', `初回接続OK (GAS v${res.version || '-'})`);
           document.getElementById('setupScreen').classList.remove('open');
           showToast('接続できたよ！');
           fetchMonth(state.selectedYM);
         } catch (err) {
+          addLog('err', `初回接続失敗: ${err.message}`);
           errEl.textContent = '接続失敗: ' + err.message;
         }
       });
