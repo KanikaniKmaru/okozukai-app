@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-title" content="おこづかい帳">
   <meta name="theme-color" content="#0A0A0C">
   <title>おこづかい帳</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%23C8006B'/><text x='50' y='67' font-size='54' font-family='sans-serif' font-weight='700' fill='white' text-anchor='middle'>¥</text></svg>">
+  <link rel="icon" href="icon.png">
   <link rel="apple-touch-icon" href="icon.png">
   <style>
     :root {
@@ -477,7 +477,7 @@
     }
     .cat-summary-row:last-child { border-bottom: none; }
 
-    /* Bottom Navigation */
+    /* Bottom Navigation (4 Tabs) */
     .bottom-nav {
       position: fixed;
       left: 0;
@@ -487,15 +487,15 @@
       backdrop-filter: blur(16px);
       -webkit-backdrop-filter: blur(16px);
       border-top: 1px solid var(--border);
-      padding: 8px 16px calc(8px + env(safe-area-inset-bottom));
+      padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
       z-index: 50;
     }
     .bottom-nav-inner {
       max-width: 480px;
       margin: 0 auto;
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 8px;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
     }
     .nav-btn {
       background: transparent;
@@ -503,18 +503,51 @@
       color: var(--text-sub);
       padding: 8px 4px;
       border-radius: 12px;
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 700;
       display: flex;
       flex-direction: column;
       align-items: center;
+      justify-content: center;
       gap: 2px;
       cursor: pointer;
+      user-select: none;
     }
     .nav-btn .nav-ico { font-size: 20px; line-height: 1.1; }
     .nav-btn.active {
       color: var(--accent);
       background: var(--accent-soft);
+    }
+    .nav-btn:active { opacity: 0.7; }
+
+    /* OCR Loading Overlay */
+    .ocr-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(10, 10, 12, 0.8);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      z-index: 250;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .ocr-overlay.open { display: flex; }
+    .spinner {
+      width: 42px;
+      height: 42px;
+      border: 4px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .ocr-status {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
     }
 
     /* Modals */
@@ -747,13 +780,20 @@
     </section>
   </div>
 
-  <!-- 下部タブナビ -->
+  <!-- レシート画像選択用の隠しinput（カメラ／写真ライブラリ両対応） -->
+  <input id="receiptFile" type="file" accept="image/*" style="display:none">
+
+  <!-- 下部タブナビ（4ボタン） -->
   <nav class="bottom-nav">
     <div class="bottom-nav-inner">
       <button class="nav-btn active" data-tab="input" type="button">
         <span class="nav-ico">＋</span>
         <span>入力</span>
       </button>
+      <label class="nav-btn" for="receiptFile">
+        <span class="nav-ico">📷</span>
+        <span>レシート</span>
+      </label>
       <button class="nav-btn" data-tab="history" type="button">
         <span class="nav-ico">☰</span>
         <span>履歴</span>
@@ -764,6 +804,12 @@
       </button>
     </div>
   </nav>
+
+  <!-- レシート解析中オーバーレイ -->
+  <div id="ocrOverlay" class="ocr-overlay">
+    <div class="spinner"></div>
+    <div id="ocrStatus" class="ocr-status">レシート読込中…</div>
+  </div>
 
   <!-- 編集モーダル -->
   <div id="editModalBackdrop" class="modal-backdrop">
@@ -909,13 +955,89 @@
       el.textContent = msg;
       el.classList.add('show');
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
     }
 
     function setSyncStatus(mode, text) {
       const el = document.getElementById('syncBadge');
       el.className = 'sync-badge' + (mode ? ' ' + mode : '');
       el.textContent = text;
+    }
+
+    function switchTab(tabName) {
+      state.currentTab = tabName;
+      document.querySelectorAll('.nav-btn[data-tab]').forEach(b => {
+        b.classList.toggle('active', b.dataset.tab === tabName);
+      });
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      document.getElementById('panel-' + tabName).classList.add('active');
+      if (tabName !== 'input') {
+        renderHistory();
+        renderSummary();
+      }
+    }
+
+    // ===== Image Compression for Receipt OCR =====
+    function compressImageToBase64(file, maxSide = 1024, quality = 0.78) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('画像の読み込みに失敗しました'));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error('画像の解析に失敗しました'));
+          img.onload = () => {
+            let w = img.width;
+            let h = img.height;
+            if (w > maxSide || h > maxSide) {
+              if (w >= h) {
+                h = Math.round((h * maxSide) / w);
+                w = maxSide;
+              } else {
+                w = Math.round((w * maxSide) / h);
+                h = maxSide;
+              }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+            const dataUrl = canvas.toDataURL('image/jpeg', quality);
+            resolve(dataUrl.split(',')[1]);
+          };
+          img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function handleReceiptFile(file) {
+      if (!file) return;
+      switchTab('input');
+      const overlay = document.getElementById('ocrOverlay');
+      const statusEl = document.getElementById('ocrStatus');
+      overlay.classList.add('open');
+      statusEl.textContent = '画像を圧縮中…';
+
+      try {
+        const base64 = await compressImageToBase64(file);
+        statusEl.textContent = 'AIがレシートを解析中…';
+        const res = await callGas('ocr', { imageBase64: base64, mimeType: 'image/jpeg' });
+        const d = res.data || {};
+
+        if (d.amount) document.getElementById('inAmount').value = d.amount;
+        if (d.memo) document.getElementById('inMemo').value = d.memo;
+        if (d.date) document.getElementById('inDate').value = d.date;
+        if (d.category && CATEGORIES.includes(d.category)) {
+          state.inputCategory = d.category;
+          renderInputCategories();
+        }
+        showToast('読み取ったよ！確認して「記録」を押してね');
+      } catch (err) {
+        showToast('読込失敗: ' + err.message);
+      } finally {
+        overlay.classList.remove('open');
+      }
     }
 
     // ===== GAS API =====
@@ -969,6 +1091,13 @@
         btn.textContent = cat;
         btn.addEventListener('click', () => onSelect(cat));
         el.appendChild(btn);
+      });
+    }
+
+    function renderInputCategories() {
+      renderCategoryGrid('inCatGrid', state.inputCategory, cat => {
+        state.inputCategory = cat;
+        renderInputCategories();
       });
     }
 
@@ -1110,10 +1239,7 @@
     }
 
     function renderAll() {
-      renderCategoryGrid('inCatGrid', state.inputCategory, cat => {
-        state.inputCategory = cat;
-        renderCategoryGrid('inCatGrid', state.inputCategory, arguments.callee);
-      });
+      renderInputCategories();
       syncInputTheme();
       renderHistory();
       renderSummary();
@@ -1150,7 +1276,6 @@
         createdAt: new Date().toISOString()
       };
 
-      // 楽観的UI更新（待たずに即反映）
       if (!state.itemsByYM[ym]) state.itemsByYM[ym] = loadCache(ym) || [];
       state.itemsByYM[ym].push(newItem);
       saveCache(ym, state.itemsByYM[ym]);
@@ -1168,7 +1293,6 @@
         await callGas('add', newItem);
         setSyncStatus('', '同期済');
       } catch (err) {
-        // 失敗時はロールバックして通知
         state.itemsByYM[ym] = (state.itemsByYM[ym] || []).filter(it => it.id !== newItem.id);
         saveCache(ym, state.itemsByYM[ym]);
         renderHistory();
@@ -1269,17 +1393,15 @@
       document.getElementById('inDate').value = getTodayStr();
 
       // タブ切替
-      document.querySelectorAll('.nav-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          state.currentTab = btn.dataset.tab;
-          document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b === btn));
-          document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
-          document.getElementById('panel-' + state.currentTab).classList.add('active');
-          if (state.currentTab !== 'input') {
-            renderHistory();
-            renderSummary();
-          }
-        });
+      document.querySelectorAll('.nav-btn[data-tab]').forEach(btn => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+      });
+
+      // レシート画像選択
+      document.getElementById('receiptFile').addEventListener('change', async e => {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (file) await handleReceiptFile(file);
       });
 
       // 立替切替
