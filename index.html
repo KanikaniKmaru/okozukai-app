@@ -48,6 +48,7 @@
       line-height: 1.5;
       min-height: 100dvh;
       overscroll-behavior-y: none;
+      overflow-x: hidden;
     }
 
     .app {
@@ -219,16 +220,18 @@
 
     .row-fields {
       display: grid;
-      grid-template-columns: 1.35fr 1fr;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
       gap: 10px;
       margin-bottom: 20px;
     }
     .field-input {
       width: 100%;
+      min-width: 0;
+      max-width: 100%;
       background: var(--surface);
       border: 1.5px solid var(--border);
       border-radius: 14px;
-      padding: 13px 14px;
+      padding: 13px 12px;
       color: var(--text);
       font-size: 15px;
       font-weight: 600;
@@ -236,7 +239,13 @@
     }
     .field-input:focus { border-color: var(--accent); }
     .field-input::placeholder { color: #787886; }
-    input[type="date"] { color-scheme: dark; }
+    input[type="date"] {
+      color-scheme: dark;
+      -webkit-appearance: none;
+      appearance: none;
+      padding: 13px 8px;
+      text-align: center;
+    }
 
     .primary-btn {
       width: 100%;
@@ -978,7 +987,7 @@
     }
 
     // ===== Image Compression for Receipt OCR =====
-    function compressImageToBase64(file, maxSide = 1024, quality = 0.78) {
+    function compressImageToBase64(file, maxSide = 800, quality = 0.7) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onerror = () => reject(new Error('画像の読み込みに失敗しました'));
@@ -1040,24 +1049,38 @@
       }
     }
 
-    // ===== GAS API =====
+    // ===== GAS API (with Timeout) =====
     async function callGas(action, payload = {}, overrideCfg = null) {
       const cfg = overrideCfg || state.config;
       if (!cfg || !cfg.url || !cfg.passcode) throw new Error('接続設定が未完了です');
 
-      const res = await fetch(cfg.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          passcode: cfg.passcode,
-          action,
-          payload
-        })
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      if (!json.ok) throw new Error(json.error || 'APIエラー');
-      return json;
+      const controller = new AbortController();
+      const timeoutMs = action === 'ocr' ? 35000 : 15000;
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+      try {
+        const res = await fetch(cfg.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            passcode: cfg.passcode,
+            action,
+            payload
+          })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        if (!json.ok) throw new Error(json.error || 'APIエラー');
+        return json;
+      } catch (err) {
+        if (err.name === 'AbortError') {
+          throw new Error('通信がタイムアウトしました（もう一度試してね）');
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     }
 
     async function fetchMonth(ym, silent = false) {
